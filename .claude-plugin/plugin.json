@@ -24,7 +24,7 @@
     "maxConsecutiveHandoffs": {
       "type": "number",
       "title": "Handoffs in a row without a message",
-      "description": "Handoffs allowed before you type a prompt. Past this the mod pauses until you send one.",
+      "description": "Threshold handoffs allowed before you type a prompt. Past this the mod pauses until you send one. Agent handoffs are not capped.",
       "default": 2
     },
     "briefTemplate": {

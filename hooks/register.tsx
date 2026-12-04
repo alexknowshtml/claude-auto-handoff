@@ -17,6 +17,9 @@ let cfg: Config = DEFAULTS
 const USER_ORIGINS = new Set(['composer', 'bridge'])
 // Rough chars-per-token for tool output, used to project the next request's size.
 const CHARS_PER_TOKEN = 4
+// Context a session seeded from a handover must add before its agent can hand off again: reading
+// the handover and handing straight back is a loop, a unit of real work is not.
+const MIN_AGENT_PROGRESS = 20_000
 // The panel above the prompt (panel.tsx) is the whole UI. No status entry: the host draws one
 // as "⚠ auto-handoff:", which reads as an error.
 const LOG = `~/${BRIEF_DIR}/auto-handoff.log`
@@ -355,13 +358,14 @@ async function registerHandoffTool($: EngineInterface) {
 
 // The agent's own handoff: it wrote a handover and asks for a fresh session. This answers the
 // tool call; /clear runs once the turn ends, and the SessionStart after it seeds the new session
-// with the handover's path. Refused while a handoff is under way, under the kill switches and
-// past the loop guard, each with a reason the agent can pass on to the person.
+// with the handover's path. Refused while a handoff is under way, under the kill switches, and
+// in a session seeded from a handover that has done too little work since, each with a reason
+// the agent can pass on to the person. Not under maxConsecutiveHandoffs: an unattended chain of
+// agent handoffs is the point; the progress check is what stops one that loops.
 async function agentHandoff($: EngineInterface, input: Record<string, unknown>): Promise<{ result: string } | { deny: string }> {
   if (inFlight || pending) return { deny: '[auto-handoff] A handoff is already under way. End your turn.' }
   const pane = await paneVar($)
   if (pane) return { deny: `[auto-handoff] Handoffs are off in this session (${pane} is set). Ask the operator to start a new session from the handover instead.` }
-  if (unattended >= cfg.maxUnattended) return { deny: `[auto-handoff] ${unattended} handoffs ran with no message from the operator, so this one is paused. Ask the operator to start a new session from the handover instead.` }
   const given = typeof input.brief_path === 'string' ? input.brief_path.trim() : ''
   if (!given) return { deny: '[auto-handoff] brief_path is required: the path of the handover you wrote.' }
   const expanded = expand(given, await homeDir($) ?? '')
@@ -370,13 +374,16 @@ async function agentHandoff($: EngineInterface, input: Record<string, unknown>):
   const reason = typeof input.reason === 'string' && input.reason.trim() ? input.reason.trim().replace(/\s+/g, ' ') : 'the agent judged a new session best'
   const sessionId = await $.session.id()
   const tokens = ((await $.session.usage()).context.tokens ?? 0) + unmeasured
+  // A fresh session that hands straight off again would loop with nobody watching.
+  if (sessionId === seededSession && floor !== undefined && tokens - floor < MIN_AGENT_PROGRESS) {
+    await log($, `agent handoff refused session=${sessionId} tokens=${tokens} floor=${floor}: under ${MIN_AGENT_PROGRESS} of progress`)
+    return { deny: `[auto-handoff] This session started from a handover ${k(tokens - floor)} ago, under the ${k(MIN_AGENT_PROGRESS)} of work a handoff needs. Carry on with the work it describes; hand off at a later break.` }
+  }
   const own = sessionId === seededSession && lineage ? lineage : await storedLineage($, sessionId)
   // The claim, re-checked after the awaits above with none in between: a second call or a
   // threshold handoff admitted meanwhile owns the session.
   if (inFlight || pending) return { deny: '[auto-handoff] A handoff is already under way. End your turn.' }
-  if (unattended >= cfg.maxUnattended) return { deny: `[auto-handoff] ${unattended} handoffs ran with no message from the operator, so this one is paused. Ask the operator to start a new session from the handover instead.` }
   const p: Pending = { oldSession: sessionId, briefPath, tokens, chain: own?.chain ?? sessionId, link: '', agent: reason }
-  unattended++
   pending = p
   await log($, `agent handoff session=${sessionId} tokens=${tokens} brief=${briefPath} reason=${reason}`)
   showPanel($, { header: { mark: 'spin', text: 'auto-handoff · agent handoff' }, steps: [{ mark: 'done', text: `handover ${briefPath}` }, { mark: 'spin', text: 'clearing' }] }, `agent handoff: ${reason}`)
@@ -395,12 +402,11 @@ async function agentHandoff($: EngineInterface, input: Record<string, unknown>):
   return { result: `Handoff queued: when this turn ends the session is cleared, and a fresh one starts from ${briefPath}. Make no more tool calls; end your turn now with one short line.` }
 }
 
-// An agent handoff whose /clear did not happen: the session keeps going, its tools run again,
-// and the attempt is not charged to the loop guard. Only for the attempt that still owns pending.
+// An agent handoff whose /clear did not happen: the session keeps going and its tools run
+// again. Only for the attempt that still owns pending.
 async function releaseAgent($: EngineInterface, p: Pending, what: string, detail?: string) {
   if (pending !== p) return
   pending = undefined
-  unattended = Math.max(0, unattended - 1)
   failed($, what, `this session keeps going; the handover is at ${p.briefPath}`)
   await log($, `agent handoff released session=${p.oldSession}: ${what}${detail ? ` ${detail}` : ''}`)
 }

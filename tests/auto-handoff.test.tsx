@@ -992,16 +992,34 @@ describe('agent handoff', () => {
     expect(calls.ran).toBe(1)
   })
 
-  test('the loop guard caps agent handoffs with no message from the person', { options: { maxConsecutiveHandoffs: 1 } }, async ($, on) => {
+  test('agent handoffs chain with no message from the person, past maxConsecutiveHandoffs', { options: { maxConsecutiveHandoffs: 1 } }, async ($, on) => {
+    const calls = engine(on, { tokens: 90_000, files: HANDOVER })
+    for (let i = 1; i <= 3; i++) {
+      calls.tokens = 40_000
+      if (i > 1) await $.turn.complete(TURN) // the seeded session's start: floor 40k
+      calls.tokens = 40_000 + 25_000 // a unit of work since
+      expect((await callHandoff($, { brief_path: '/home/test/proj/docs/handover.md' })).deny).toBeUndefined()
+      await clock.advance(1)
+      await settle(() => calls.cleared === i)
+      await $.classic.SessionStart({ source: 'clear' })
+      await settle(() => calls.seeded.length === i)
+    }
+    expect(calls.cleared).toBe(3)
+  })
+
+  test('a seeded session that has done too little since its start cannot hand straight back', async ($, on) => {
     const calls = engine(on, { tokens: 90_000, files: HANDOVER })
     await callHandoff($, { brief_path: '/home/test/proj/docs/handover.md' })
     await clock.advance(1)
     await settle(() => calls.cleared > 0)
     await $.classic.SessionStart({ source: 'clear' })
     await settle(() => calls.seeded.length > 0)
-    const again = await callHandoff($, { brief_path: '/home/test/proj/docs/handover.md' })
-    expect(again.deny).toContain('paused')
-    expect(calls.cleared).toBe(1)
+    calls.tokens = 40_000
+    await $.turn.complete(TURN) // floor 40k
+    calls.tokens = 40_000 + 19_000
+    expect((await callHandoff($, { brief_path: '/home/test/proj/docs/handover.md' })).deny).toContain('under the 20k')
+    calls.tokens = 40_000 + 21_000
+    expect((await callHandoff($, { brief_path: '/home/test/proj/docs/handover.md' })).deny).toBeUndefined()
   })
 
   test('refused under the kill switch and from a subagent', async ($, on) => {
@@ -1027,10 +1045,10 @@ describe('agent handoff', () => {
     expect(calls.cleared).toBe(0)
   })
 
-  // Every way the /clear can fail to happen releases the session: its tools run again, and the
-  // attempt is not charged to the loop guard (a limit of one would otherwise refuse the retry).
+  // Every way the /clear can fail to happen releases the session: its tools run again, and a
+  // retry is accepted (agent handoffs are not under maxConsecutiveHandoffs, even set to one).
   for (const [name, clear] of [['rejected', 'reject'], ['answered by a hook without running', 'unrun']] as const) {
-    test(`a /clear that is ${name} releases the session and refunds the loop guard`, { options: { maxConsecutiveHandoffs: 1 } }, async ($, on) => {
+    test(`a /clear that is ${name} releases the session and a retry is accepted`, { options: { maxConsecutiveHandoffs: 1 } }, async ($, on) => {
       const calls = engine(on, { tokens: 90_000, files: HANDOVER, clear })
       expect((await callHandoff($, { brief_path: '/home/test/proj/docs/handover.md' })).deny).toBeUndefined()
       await clock.advance(1)

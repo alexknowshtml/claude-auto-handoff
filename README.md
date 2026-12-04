@@ -39,9 +39,11 @@ Tell the agent when to use it, in your `CLAUDE.md` or memory, for example: *"Whe
 
 This is the only trigger by default. Auto-compact works as it does without the mod, except in the moment between the agent's call and the `/clear`, when compacting would be wasted work. To have the mod also hand off at the token threshold, turn on **Hand off at the token threshold** (`thresholdHandoff`) in `/config`.
 
-If the `/clear` does not happen (refused, or answered by another mod), the session carries on, its tools run again, and the attempt does not count toward the loop guard.
+If the `/clear` does not happen (refused, or answered by another mod), the session carries on, its tools run again, and the agent can try again later.
 
-Loop guards stop a fresh session that starts large from handing off again right away. They also cap how many handoffs run in a row before you type something.
+Agent handoffs chain with no limit while you are away: that is the point. To stop a loop, a session started from a handover must add 20k tokens of work beyond its starting size before its agent can hand off again; earlier calls are refused with that reason.
+
+In threshold mode, loop guards stop a fresh session that starts large from handing off again right away, and `maxConsecutiveHandoffs` caps how many threshold handoffs run in a row before you type something.
 
 ## Install
 
@@ -66,7 +68,7 @@ Every setting is a row in `/config` under auto-handoff. They're stored in `~/.cl
 |---|---|---|
 | `thresholdHandoff` | `false` | On: also hand off when the context passes `threshold`, in place of auto-compact. Off: only the agent's `handoff` tool hands off, and auto-compact runs as usual |
 | `threshold` | `160000` | Context tokens that trigger a handoff. Sized for a 200k window: it leaves room for the brief and the turn in flight. A seeded session hands off no sooner than 40k past its own starting size, whatever this says; set it lower than that and the panel tells you where the line actually is |
-| `maxConsecutiveHandoffs` | `2` | Handoffs allowed before you type a prompt; past this, the mod pauses until you do |
+| `maxConsecutiveHandoffs` | `2` | Threshold handoffs allowed before you type a prompt; past this, the mod pauses until you do. Agent handoffs are not capped |
 | `briefTemplate` | `~/.claude/auto-handoff/brief.md` | Your copy of the sections Haiku writes |
 | `instructionsTemplate` | `~/.claude/auto-handoff/instructions.md` | Your copy of what the fresh session is told to do |
 | `ignoreFiles` | blank | Regex for edited files to leave out of the brief, such as caches or synced state |
@@ -121,7 +123,7 @@ The mod hot-reloads when you save while it's loaded with `--plugin-dir`.
 
 ## Changelog
 
-- **0.9.0** The agent can hand off on its own judgment. It writes a handover and calls the `handoff` tool, and the mod clears the session and seeds the fresh one with that file. The loop guard and the kill switches cover these handoffs too. **The token-threshold handoff is now off by default**, and auto-compact runs as usual. To keep the old behaviour, turn on `thresholdHandoff` in `/config`.
+- **0.9.0** The agent can hand off on its own judgment. It writes a handover and calls the `handoff` tool, and the mod clears the session and seeds the fresh one with that file. They chain with no cap on handoffs in a row; a fresh session must do 20k tokens of work before it can hand off again. The kill switches cover them too. **The token-threshold handoff is now off by default**, and auto-compact runs as usual. To keep the old behaviour, turn on `thresholdHandoff` in `/config`.
 - **0.8.6** On a machine without `sh` (Windows), the brief page is still written, and the link opens it as a local file instead of a server that never started. The viewer no longer shells out to `mkdir`.
 - **0.8.5** Windows support, from [@davidboomcycle](https://github.com/davidboomcycle) (#3). The mod falls back to `USERPROFILE` when `HOME` is unset, so briefs no longer land in `<project>/undefined/`. Where there is no `sh`, the log is written through `$.fs`. The tests pass on Windows. The viewer server still needs a POSIX shell.
 - **0.8.4** Any token figure in Haiku's brief that isn't in Handoff Numbers is marked `[unverified: not in Handoff Numbers]` and logged. The figure is marked, not removed.
