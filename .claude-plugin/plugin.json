@@ -13,7 +13,7 @@
       "type": "boolean",
       "title": "Hand off at the token threshold",
       "description": "On: past the threshold, Haiku writes a brief and the mod hands off in place of auto-compact. Off: only the agent hands off, through its handoff tool, and auto-compact works as it does without the mod.",
-      "default": false
+      "default": true
     },
     "threshold": {
       "type": "number",

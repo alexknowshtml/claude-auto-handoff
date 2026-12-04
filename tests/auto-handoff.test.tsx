@@ -1160,14 +1160,12 @@ describe('agent handoff', () => {
 
 describe('thresholdHandoff off', () => {
   const OFF = { options: { thresholdHandoff: false } }
-  baseTest('it is off by default: past the threshold, no handoff and auto-compact runs', async ($, on) => {
+  baseTest('it is on by default: past the threshold, the mod hands off', async ($, on) => {
     const calls = engine(on, { tokens: 174_000 })
     await $.turn.complete(TURN)
-    await settle(() => false)
-    await $.session.compact({ trigger: 'auto', messages: BASIC })
-    expect(calls.completes).toBe(0)
-    expect(calls.cleared).toBe(0)
-    expect(calls.compacts).toBe(1)
+    await settle(() => calls.cleared > 0)
+    expect(calls.completes).toBe(1)
+    expect(calls.cleared).toBe(1)
   })
 
   test('past the threshold a turn ends with no handoff', OFF, async ($, on) => {

@@ -24,7 +24,7 @@ export const BRIEF_DIR = '.claude/state/auto-handoff'
 // agentMinProgress: tokens a session seeded from a handover must add before its agent can hand
 // off again; 0 = no check.
 export type Config = { thresholdHandoff: boolean; threshold: number; maxUnattended: number; maxAgentUnattended: number; agentMinProgress: number; briefTemplate: string; instructionsTemplate: string; ignoreFiles?: RegExp; viewer: string }
-export const DEFAULTS: Config = { thresholdHandoff: false, threshold: 160_000, maxUnattended: 2, maxAgentUnattended: 0, agentMinProgress: 20_000, briefTemplate: '~/.claude/auto-handoff/brief.md', instructionsTemplate: '~/.claude/auto-handoff/instructions.md', viewer: 'tailscale:3846' }
+export const DEFAULTS: Config = { thresholdHandoff: true, threshold: 160_000, maxUnattended: 2, maxAgentUnattended: 0, agentMinProgress: 20_000, briefTemplate: '~/.claude/auto-handoff/brief.md', instructionsTemplate: '~/.claude/auto-handoff/instructions.md', viewer: 'tailscale:3846' }
 export const MIN_HEADROOM = 40_000
 // Each template's default, a file in the mod's templates/ folder.
 export const TEMPLATES = [['briefTemplate', 'brief.md'], ['instructionsTemplate', 'instructions.md']] as const
@@ -50,7 +50,7 @@ function pattern(v: unknown): RegExp | undefined {
 /** The /config values, each checked, with the manifest's defaults for anything missing or bad. */
 export function parseConfig(options: Record<string, unknown>): Config {
   return {
-  thresholdHandoff: options.thresholdHandoff === true,
+  thresholdHandoff: options.thresholdHandoff !== false,
   threshold: num(options.threshold, DEFAULTS.threshold),
   maxUnattended: num(options.maxConsecutiveHandoffs, DEFAULTS.maxUnattended),
   maxAgentUnattended: count(options.maxConsecutiveAgentHandoffs, DEFAULTS.maxAgentUnattended),
