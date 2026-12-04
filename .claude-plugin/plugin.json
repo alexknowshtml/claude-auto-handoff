@@ -1,6 +1,6 @@
 {
   "name": "auto-handoff",
-  "version": "0.8.6",
+  "version": "0.9.0",
   "description": "Hands a Claude Code session off to a fresh one before the context fills: a Haiku-written brief, /clear, and a seed that points the new session at the brief.",
   "author": {
     "name": "Alex Hillman",
@@ -9,6 +9,12 @@
   "repository": "https://github.com/alexknowshtml/claude-auto-handoff",
   "license": "MIT",
   "userConfig": {
+    "thresholdHandoff": {
+      "type": "boolean",
+      "title": "Hand off at the token threshold",
+      "description": "On: past the threshold, Haiku writes a brief and the mod hands off in place of auto-compact. Off: only the agent hands off, through its handoff tool, and auto-compact works as it does without the mod.",
+      "default": true
+    },
     "threshold": {
       "type": "number",
       "title": "Handoff threshold (tokens)",
@@ -18,8 +24,20 @@
     "maxConsecutiveHandoffs": {
       "type": "number",
       "title": "Handoffs in a row without a message",
-      "description": "Handoffs allowed before you type a prompt. Past this the mod pauses until you send one.",
+      "description": "Threshold handoffs allowed before you type a prompt. Past this the mod pauses until you send one. Agent handoffs have their own setting.",
       "default": 2
+    },
+    "maxConsecutiveAgentHandoffs": {
+      "type": "number",
+      "title": "Agent handoffs in a row without a message",
+      "description": "Agent handoffs allowed before you type a prompt; past this the tool refuses until you send one. 0: no cap, so a chain of sessions keeps going while you are away.",
+      "default": 0
+    },
+    "agentMinProgress": {
+      "type": "number",
+      "title": "Work before an agent can hand off again (tokens)",
+      "description": "Context a session started by a handoff must add before its agent can hand off again, so a fresh session cannot hand straight back in a loop. 0: no check.",
+      "default": 20000
     },
     "briefTemplate": {
       "type": "string",
