@@ -41,9 +41,9 @@ To make the agent's call the only trigger, turn off **Hand off at the token thre
 
 If the `/clear` does not happen (refused, or answered by another mod), the session carries on, its tools run again, and the agent can try again later.
 
-By default agent handoffs chain with no limit while you are away: that is the point. To stop a loop, a session started from a handover must add 20k tokens of work beyond its starting size (`agentMinProgress`) before its agent can hand off again; earlier calls are refused with that reason. To cap a chain as well, set `maxConsecutiveAgentHandoffs`: past it, the tool refuses until you send a message.
+By default agent handoffs chain with no limit while you are away: that is the point. To stop a loop, a session started by a handoff (either kind) must add 20k tokens of work beyond its starting size (`agentMinProgress`) before its agent can hand off again; earlier calls, including one in its very first response, are refused with that reason. Once such a session has been compacted, the check no longer applies to it. To cap a chain as well, set `maxConsecutiveAgentHandoffs`: past it, the tool refuses until you send a message.
 
-To have every handoff counted against one limit as before 0.9.0, set `maxConsecutiveAgentHandoffs` to 2 as well.
+The two caps count separately: `maxConsecutiveHandoffs` counts threshold handoffs and `maxConsecutiveAgentHandoffs` counts agent handoffs, and a message from you resets both.
 
 In threshold mode, loop guards stop a fresh session that starts large from handing off again right away, and `maxConsecutiveHandoffs` caps how many threshold handoffs run in a row before you type something.
 
@@ -72,7 +72,7 @@ Every setting is a row in `/config` under auto-handoff. They're stored in `~/.cl
 | `threshold` | `160000` | Context tokens that trigger a handoff. Sized for a 200k window: it leaves room for the brief and the turn in flight. A seeded session hands off no sooner than 40k past its own starting size, whatever this says; set it lower than that and the panel tells you where the line actually is |
 | `maxConsecutiveHandoffs` | `2` | Threshold handoffs allowed before you type a prompt; past this, the mod pauses until you do |
 | `maxConsecutiveAgentHandoffs` | `0` | Agent handoffs allowed before you type a prompt; past this, the tool refuses until you do. `0`: no cap |
-| `agentMinProgress` | `20000` | Tokens a session started from a handover must add before its agent can hand off again, so it can't hand straight back in a loop. `0`: no check |
+| `agentMinProgress` | `20000` | Tokens a session started by a handoff must add before its agent can hand off again, so it can't hand straight back in a loop. `0`: no check |
 | `briefTemplate` | `~/.claude/auto-handoff/brief.md` | Your copy of the sections Haiku writes |
 | `instructionsTemplate` | `~/.claude/auto-handoff/instructions.md` | Your copy of what the fresh session is told to do |
 | `ignoreFiles` | blank | Regex for edited files to leave out of the brief, such as caches or synced state |
@@ -127,7 +127,7 @@ The mod hot-reloads when you save while it's loaded with `--plugin-dir`.
 
 ## Changelog
 
-- **0.9.0** The agent can hand off on its own judgment. It writes a handover and calls the `handoff` tool, and the mod clears the session and seeds the fresh one with that file. By default they chain with no cap on handoffs in a row (`maxConsecutiveAgentHandoffs` sets one), and a fresh session must do 20k tokens of work before it can hand off again (`agentMinProgress`). The kill switches cover them too. A new setting, `thresholdHandoff` (on by default), turns the token-threshold handoff off and gives auto-compact back. The handoff tool now registers at `session.start`, so it is there from a fresh start or a resume.
+- **0.9.0** The agent can hand off on its own judgment. It writes a handover and calls the `handoff` tool, and the mod clears the session and seeds the fresh one with that file. By default they chain with no cap on handoffs in a row (`maxConsecutiveAgentHandoffs` sets one), and a session started by a handoff must do 20k tokens of work before its agent can hand off again (`agentMinProgress`). The kill switches cover them too. A new setting, `thresholdHandoff` (on by default), turns the token-threshold handoff off and gives auto-compact back. The handoff tool now registers at `session.start`, so it is there from a fresh start or a resume.
 - **0.8.6** On a machine without `sh` (Windows), the brief page is still written, and the link opens it as a local file instead of a server that never started. The viewer no longer shells out to `mkdir`.
 - **0.8.5** Windows support, from [@davidboomcycle](https://github.com/davidboomcycle) (#3). The mod falls back to `USERPROFILE` when `HOME` is unset, so briefs no longer land in `<project>/undefined/`. Where there is no `sh`, the log is written through `$.fs`. The tests pass on Windows. The viewer server still needs a POSIX shell.
 - **0.8.4** Any token figure in Haiku's brief that isn't in Handoff Numbers is marked `[unverified: not in Handoff Numbers]` and logged. The figure is marked, not removed.

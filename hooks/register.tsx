@@ -300,7 +300,10 @@ async function tryHandoff($: EngineInterface, sessionId: string, tokens: number,
   try {
     await $.store.set(`fired:${sessionId}`, 'briefing')
   } catch (err) {
-    inFlight = false // the handoff never started; left set it would refuse every later one
+    // The handoff never started: left set, inFlight would refuse every later one, and the count
+    // would spend a maxConsecutiveHandoffs slot on nothing.
+    inFlight = false
+    unattended = Math.max(0, unattended - 1)
     throw err
   }
   await log($, `threshold session=${sessionId} tokens=${tokens} threshold=${threshold} via=${via}`)
@@ -376,11 +379,13 @@ async function agentHandoff($: EngineInterface, input: Record<string, unknown>):
   const reason = typeof input.reason === 'string' && input.reason.trim() ? input.reason.trim().replace(/\s+/g, ' ') : 'the agent judged a new session best'
   const sessionId = await $.session.id()
   const tokens = ((await $.session.usage()).context.tokens ?? 0) + unmeasured
-  // A fresh session that hands straight off again would loop with nobody watching.
+  // A fresh session that hands straight off again would loop with nobody watching. Before its
+  // start is measured (floor unset: still in its first response) it has done no work yet.
   const progress = cfg.agentMinProgress
-  if (progress > 0 && sessionId === seededSession && floor !== undefined && tokens - floor < progress) {
+  const done = floor === undefined ? 0 : Math.max(0, tokens - floor)
+  if (progress > 0 && sessionId === seededSession && done < progress) {
     await log($, `agent handoff refused session=${sessionId} tokens=${tokens} floor=${floor}: under ${progress} of progress`)
-    return { deny: `[auto-handoff] This session started from a handover ${k(tokens - floor)} ago, under the ${k(progress)} of work a handoff needs (agentMinProgress). Carry on with the work it describes; hand off at a later break.` }
+    return { deny: `[auto-handoff] This session was started by a handoff and has added about ${k(done)} since, under the ${k(progress)} of work a handoff needs (agentMinProgress). Carry on with the work it describes; hand off at a later break.` }
   }
   const own = sessionId === seededSession && lineage ? lineage : await storedLineage($, sessionId)
   // The claim, re-checked after the awaits above with none in between: a second call or a
@@ -708,6 +713,12 @@ export const register: Register = (on, options) => {
     if (e.source === 'startup') {
       await writeMissingTemplates($)
       await keepServing($)
+    }
+    // A compacted session has long left its start: its floor no longer measures the work since,
+    // so it is no longer treated as freshly seeded (no progress check, no raised threshold).
+    if (e.source === 'compact' && seededSession !== undefined && seededSession === await $.session.id()) {
+      seededSession = undefined
+      floor = undefined
     }
     // A /clear of the person's own leaves no handoff to report; the panel from the last one goes too.
     if (e.source === 'clear' && !pending && !inFlight && shown) hidePanel($)

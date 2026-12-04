@@ -81,11 +81,15 @@ function engine(on: On, opts: { tokens: number; files?: Record<string, string>; 
   })
   if (opts.failSet === undefined) mock.store(on, opts.store) // the test's $ has no store noun: what the mod finds in its store is seeded here
   else {
-    // A store whose write of one value fails, as a full disk would.
+    // A store whose first write of one value fails, as a full disk would until space is freed.
     const kept = new Map(Object.entries(opts.store ?? {}))
+    let failed = false
     on('store.get', async (_$, e) => ({ value: kept.get(e.key) }))
     on('store.set', async (_$, e) => {
-      if (e.value === opts.failSet) throw new Error('store down')
+      if (e.value === opts.failSet && !failed) {
+        failed = true
+        throw new Error('store down')
+      }
       kept.set(e.key, e.value)
       return { value: undefined }
     })
@@ -1052,6 +1056,32 @@ describe('agent handoff', () => {
     const [a, b] = await chain($, calls, 2, 30_000)
     expect(a).toBeUndefined()
     expect(b).toContain('under the 50k')
+  })
+
+  test('a seeded session cannot hand off in its first response, before its start is measured', async ($, on) => {
+    const calls = engine(on, { tokens: 90_000, files: HANDOVER })
+    await chain($, calls, 1)
+    calls.tokens = 40_000 // no turn.complete or measured step yet: floor unset
+    expect((await callHandoff($, { brief_path: '/home/test/proj/docs/handover.md' })).deny).toContain('under the 20k')
+  })
+
+  test('a compacted seeded session is no longer held to its old start', async ($, on) => {
+    const calls = engine(on, { tokens: 90_000, files: HANDOVER })
+    await chain($, calls, 1)
+    calls.tokens = 120_000
+    await $.turn.complete(TURN) // floor 120k
+    calls.tokens = 50_000 // compacted, well under its old start
+    await $.classic.SessionStart({ source: 'compact' })
+    expect((await callHandoff($, { brief_path: '/home/test/proj/docs/handover.md' })).deny).toBeUndefined()
+  })
+
+  test('a threshold handoff whose marker write fails does not spend a maxConsecutiveHandoffs slot', { options: { maxConsecutiveHandoffs: 1 } }, async ($, on) => {
+    const calls = engine(on, { tokens: 170_000, failSet: 'briefing' })
+    await $.turn.complete(TURN) // the write fails: no handoff
+    await settle(() => calls.written['/home/test/.claude/state/auto-handoff/auto-handoff.log']?.includes('store down') ?? false)
+    await $.turn.complete(TURN) // the store works again
+    await settle(() => calls.cleared > 0)
+    expect(calls.cleared).toBe(1)
   })
 
   test('a seeded session that has done too little since its start cannot hand straight back', async ($, on) => {
