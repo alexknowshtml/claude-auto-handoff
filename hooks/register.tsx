@@ -677,10 +677,20 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
+  // The handoff tool for a process's first session, and again on a reload. Here and not only at
+  // classic.SessionStart: before this event the session is not bound and $.tool.register
+  // rejects (live 2026-12-04: a fresh start came up without the tool).
+  on('session.start', async ($, e, next) => {
+    await registerHandoffTool($)
+    return next(e)
+  })
+
   on('classic.SessionStart', async ($, e, next) => {
     const r = await next(e)
     if (e.transcript_path) transcriptPath = e.transcript_path
-    await registerHandoffTool($)
+    // After a /clear or an in-session /resume, where session.start does not fire again. At a
+    // process's start the session is not bound yet; session.start covers that.
+    if (e.source !== 'startup') await registerHandoffTool($)
     if (e.source === 'startup') {
       await writeMissingTemplates($)
       await keepServing($)

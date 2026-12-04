@@ -12,7 +12,7 @@ function test(name: string, ...rest: [TestBody] | [TestOptions, TestBody]) {
   return baseTest(name, { ...given, options: { thresholdHandoff: true, ...given.options } }, body)
 }
 
-type Calls = { compacts: number; steps: number; cleared: number; seeded: string[]; written: Record<string, string>; completes: number; tokens: number; prompts: string[]; toasts: string[]; ran: number }
+type Calls = { compacts: number; steps: number; cleared: number; seeded: string[]; written: Record<string, string>; completes: number; tokens: number; prompts: string[]; toasts: string[]; ran: number; registered: string[] }
 
 // The test runs sandboxed, with no file access, so these stand in for the files in templates/:
 // the same headings and switches, shorter prose.
@@ -64,7 +64,12 @@ const files = (written: Record<string, string>) => Object.keys(written).filter(p
 
 // The engine beneath the plugin: everything the mod calls, answered from memory.
 function engine(on: On, opts: { tokens: number; files?: Record<string, string>; env?: Record<string, string>; brief?: string | null; messages?: SessionMessage[]; toolChars?: number; streamToolChars?: number; store?: Record<string, unknown>; stepUsage?: boolean; surfaces?: ('terminal' | 'desktop' | 'mobile' | 'vscode')[]; noSh?: boolean; clear?: 'reject' | 'unrun'; failSet?: string }): Calls {
-  const calls: Calls = { compacts: 0, steps: 0, cleared: 0, seeded: [], written: {}, completes: 0, tokens: opts.tokens, prompts: [], toasts: [], ran: 0 }
+  const calls: Calls = { compacts: 0, steps: 0, cleared: 0, seeded: [], written: {}, completes: 0, tokens: opts.tokens, prompts: [], toasts: [], ran: 0, registered: [] }
+  on('tool.register', async (_$, e) => {
+    calls.registered.push(e.name)
+    return { value: { tool: `mcp__auto-handoff__${e.name}` } } as never
+  })
+  on('session.start', async (_$, e) => ({ cwd: e.cwd }) as never)
   let sessionId = 'old-session'
   let clears = 0
   mock.env(on, { HOME: '/home/test', ...(opts.env ?? {}) })
@@ -1002,6 +1007,17 @@ describe('agent handoff', () => {
   test('refused under the kill switch and from a subagent', async ($, on) => {
     engine(on, { tokens: 90_000, files: HANDOVER, env: { AUTO_HANDOFF_DISABLE: 'x' } })
     expect((await callHandoff($, { brief_path: '/home/test/proj/docs/handover.md' })).deny).toContain('AUTO_HANDOFF_DISABLE')
+  })
+
+  test('the tool is registered at session.start, and again after each /clear', async ($, on) => {
+    const calls = engine(on, { tokens: 90_000 })
+    // At a process's start the engine has not bound the session, so registering there rejects.
+    await $.classic.SessionStart({ source: 'startup' })
+    expect(calls.registered).toEqual([])
+    await $.session.start({ cwd: '/home/test/proj' } as never)
+    expect(calls.registered).toEqual(['handoff'])
+    await $.classic.SessionStart({ source: 'clear' })
+    expect(calls.registered).toEqual(['handoff', 'handoff'])
   })
 
   test('a subagent cannot hand off the session', async ($, on) => {
