@@ -1007,6 +1007,53 @@ describe('agent handoff', () => {
     expect(calls.cleared).toBe(3)
   })
 
+  // A run of agent handoffs: each seeded session measured at 40k, then grown by `grown` before its call.
+  async function chain($: Parameters<TestBody>[0], calls: Calls, n: number, grown = 25_000) {
+    const results: (string | undefined)[] = []
+    for (let i = 1; i <= n; i++) {
+      calls.tokens = 40_000
+      if (calls.seeded.length) await $.turn.complete(TURN) // the seeded session's start: floor 40k
+      calls.tokens = 40_000 + grown
+      const r = await callHandoff($, { brief_path: '/home/test/proj/docs/handover.md' })
+      results.push(r.deny)
+      if (r.deny) continue
+      const cleared = calls.cleared
+      await clock.advance(1)
+      await settle(() => calls.cleared > cleared)
+      await $.classic.SessionStart({ source: 'clear' })
+      await settle(() => calls.seeded.length === calls.cleared)
+    }
+    return results
+  }
+
+  test('maxConsecutiveAgentHandoffs caps a chain until the person sends a message', { options: { maxConsecutiveAgentHandoffs: 2 } }, async ($, on) => {
+    const calls = engine(on, { tokens: 90_000, files: HANDOVER })
+    const [a, b, c] = await chain($, calls, 3)
+    expect([a, b]).toEqual([undefined, undefined])
+    expect(c).toContain('maxConsecutiveAgentHandoffs')
+    await $.prompt.submit({ text: 'keep going', origin: { kind: 'composer' } } as never)
+    expect((await callHandoff($, { brief_path: '/home/test/proj/docs/handover.md' })).deny).toBeUndefined()
+  })
+
+  test('a plugin prompt does not reset maxConsecutiveAgentHandoffs', { options: { maxConsecutiveAgentHandoffs: 1 } }, async ($, on) => {
+    const calls = engine(on, { tokens: 90_000, files: HANDOVER })
+    await chain($, calls, 1)
+    await $.prompt.submit({ text: 'from a plugin', origin: { kind: 'plugin', name: 'other' } } as never)
+    expect((await chain($, calls, 1))[0]).toContain('paused')
+  })
+
+  test('agentMinProgress 0 turns the progress check off', { options: { agentMinProgress: 0 } }, async ($, on) => {
+    const calls = engine(on, { tokens: 90_000, files: HANDOVER })
+    expect(await chain($, calls, 3, 1_000)).toEqual([undefined, undefined, undefined])
+  })
+
+  test('agentMinProgress sets the work a seeded session needs', { options: { agentMinProgress: 50_000 } }, async ($, on) => {
+    const calls = engine(on, { tokens: 90_000, files: HANDOVER })
+    const [a, b] = await chain($, calls, 2, 30_000)
+    expect(a).toBeUndefined()
+    expect(b).toContain('under the 50k')
+  })
+
   test('a seeded session that has done too little since its start cannot hand straight back', async ($, on) => {
     const calls = engine(on, { tokens: 90_000, files: HANDOVER })
     await callHandoff($, { brief_path: '/home/test/proj/docs/handover.md' })
@@ -1045,10 +1092,10 @@ describe('agent handoff', () => {
     expect(calls.cleared).toBe(0)
   })
 
-  // Every way the /clear can fail to happen releases the session: its tools run again, and a
-  // retry is accepted (agent handoffs are not under maxConsecutiveHandoffs, even set to one).
+  // Every way the /clear can fail to happen releases the session: its tools run again, and the
+  // attempt is not charged to maxConsecutiveAgentHandoffs (at one it would refuse the retry).
   for (const [name, clear] of [['rejected', 'reject'], ['answered by a hook without running', 'unrun']] as const) {
-    test(`a /clear that is ${name} releases the session and a retry is accepted`, { options: { maxConsecutiveHandoffs: 1 } }, async ($, on) => {
+    test(`a /clear that is ${name} releases the session and a retry is accepted`, { options: { maxConsecutiveAgentHandoffs: 1 } }, async ($, on) => {
       const calls = engine(on, { tokens: 90_000, files: HANDOVER, clear })
       expect((await callHandoff($, { brief_path: '/home/test/proj/docs/handover.md' })).deny).toBeUndefined()
       await clock.advance(1)

@@ -24,8 +24,20 @@
     "maxConsecutiveHandoffs": {
       "type": "number",
       "title": "Handoffs in a row without a message",
-      "description": "Threshold handoffs allowed before you type a prompt. Past this the mod pauses until you send one. Agent handoffs are not capped.",
+      "description": "Threshold handoffs allowed before you type a prompt. Past this the mod pauses until you send one. Agent handoffs have their own setting.",
       "default": 2
+    },
+    "maxConsecutiveAgentHandoffs": {
+      "type": "number",
+      "title": "Agent handoffs in a row without a message",
+      "description": "Agent handoffs allowed before you type a prompt; past this the tool refuses until you send one. 0: no cap, so a chain of sessions keeps going while you are away.",
+      "default": 0
+    },
+    "agentMinProgress": {
+      "type": "number",
+      "title": "Work before an agent can hand off again (tokens)",
+      "description": "Context a session started from a handover must add before its agent can hand off again, so a fresh session cannot hand straight back in a loop. 0: no check.",
+      "default": 20000
     },
     "briefTemplate": {
       "type": "string",

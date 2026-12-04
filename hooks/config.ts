@@ -20,8 +20,11 @@ export const BRIEF_DIR = '.claude/state/auto-handoff'
 // machine's Tailscale IP, or 127.0.0.1 without Tailscale. Blank: no server, and the link is the local file.
 // thresholdHandoff: false leaves handoffs to the agent's handoff tool alone; the threshold checks
 // and the auto-compact takeover all pass, so the engine compacts as it would without the mod.
-export type Config = { thresholdHandoff: boolean; threshold: number; maxUnattended: number; briefTemplate: string; instructionsTemplate: string; ignoreFiles?: RegExp; viewer: string }
-export const DEFAULTS: Config = { thresholdHandoff: false, threshold: 160_000, maxUnattended: 2, briefTemplate: '~/.claude/auto-handoff/brief.md', instructionsTemplate: '~/.claude/auto-handoff/instructions.md', viewer: 'tailscale:3846' }
+// maxAgentUnattended: agent handoffs allowed in a row with no message from the person; 0 = no cap.
+// agentMinProgress: tokens a session seeded from a handover must add before its agent can hand
+// off again; 0 = no check.
+export type Config = { thresholdHandoff: boolean; threshold: number; maxUnattended: number; maxAgentUnattended: number; agentMinProgress: number; briefTemplate: string; instructionsTemplate: string; ignoreFiles?: RegExp; viewer: string }
+export const DEFAULTS: Config = { thresholdHandoff: false, threshold: 160_000, maxUnattended: 2, maxAgentUnattended: 0, agentMinProgress: 20_000, briefTemplate: '~/.claude/auto-handoff/brief.md', instructionsTemplate: '~/.claude/auto-handoff/instructions.md', viewer: 'tailscale:3846' }
 export const MIN_HEADROOM = 40_000
 // Each template's default, a file in the mod's templates/ folder.
 export const TEMPLATES = [['briefTemplate', 'brief.md'], ['instructionsTemplate', 'instructions.md']] as const
@@ -36,6 +39,8 @@ export const expand = (path: string, home: string) => path.replace(/^~(?=\/|$)/,
 // A non-positive or non-numeric value falls back to the default rather than handing off at 0.
 const num = (v: unknown, fallback: number) => typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : fallback
 const str = (v: unknown, fallback: string) => typeof v === 'string' && v.trim() ? v.trim() : fallback
+// A count where 0 means "off": a whole number from 0 up, else the default.
+const count = (v: unknown, fallback: number) => typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : fallback
 // A bad pattern is dropped, not fatal: a typo in /config should not stop handoffs.
 function pattern(v: unknown): RegExp | undefined {
   if (typeof v !== 'string' || !v.trim()) return undefined
@@ -48,6 +53,8 @@ export function parseConfig(options: Record<string, unknown>): Config {
   thresholdHandoff: options.thresholdHandoff === true,
   threshold: num(options.threshold, DEFAULTS.threshold),
   maxUnattended: num(options.maxConsecutiveHandoffs, DEFAULTS.maxUnattended),
+  maxAgentUnattended: count(options.maxConsecutiveAgentHandoffs, DEFAULTS.maxAgentUnattended),
+  agentMinProgress: count(options.agentMinProgress, DEFAULTS.agentMinProgress),
   briefTemplate: str(options.briefTemplate, DEFAULTS.briefTemplate),
   instructionsTemplate: str(options.instructionsTemplate, DEFAULTS.instructionsTemplate),
   ignoreFiles: pattern(options.ignoreFiles),
