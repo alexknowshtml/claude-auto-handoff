@@ -1,8 +1,10 @@
 # claude-auto-handoff
 
-A Claude Code mod that hands a long session off to a fresh one before the context fills up. It replaces auto-compact.
+A Claude Code mod that hands a long session off to a fresh one, with no action from you.
 
-At the threshold, Haiku writes a structured handoff brief to disk. Then the mod runs `/clear` and seeds the new session with one line that points at the brief. The fresh session reads the brief and keeps working.
+By default the agent decides: when it judges a new session makes sense, it writes its own handover and calls the mod's `handoff` tool, and the mod clears the session and starts the fresh one from that handover (see [Let the agent decide](#let-the-agent-decide)). Turn on `thresholdHandoff` and the mod also hands off at a token threshold, in place of auto-compact.
+
+In threshold mode, Haiku writes a structured handoff brief to disk. Then the mod runs `/clear` and seeds the new session with one line that points at the brief. The fresh session reads the brief and keeps working.
 
 ![auto-handoff in a live session: the tool gate stops a read at the threshold, the panel walks through the brief and /clear, and the fresh session picks the work back up](docs/demo.gif)
 
@@ -13,6 +15,8 @@ A live run on Haiku with the threshold at 80k. The mod refuses a read at the thr
 Auto-compact summarizes in place, and you can't control what it keeps. A handoff brief has a fixed structure that you can edit. It covers work in progress, decisions, assumptions to verify, dead ends, your last request and whether it was answered, and the next step. The files, commits and issues sections come from the transcript in code, so they don't depend on the model's memory.
 
 ## What happens
+
+In threshold mode (`thresholdHandoff` on):
 
 1. **Threshold.** The mod checks the context size after each turn and before each model request, including tool output that hasn't been measured yet. Once it's past the threshold, the mod refuses new tool calls, so one burst of reads can't overflow the window. Unmeasured tool output is an estimate that can run high, so the real size sometimes comes in under the threshold. A refused call still ends in a handoff, at the next request or the end of the turn.
 2. **Brief.** Haiku writes the brief from the transcript. If Haiku fails, a facts-only brief stands in. Briefs go to `~/.claude/state/auto-handoff/<session-id>.md`.
@@ -26,6 +30,16 @@ Auto-compact summarizes in place, and you can't control what it keeps. A handoff
    ```
 
    It needs `jq`. It finds the link in the previous brief's header, which names this session in `to:` and the page in `viewer:`.
+
+## Let the agent decide
+
+The mod also gives the agent a `handoff` tool (`mcp__auto-handoff__handoff`). When the agent judges that a new session makes sense, for example after a finished unit of work, at the end of a phase or before a long run, it writes its own handover document and calls the tool with that document's path and a one-line reason. The mod answers the tool call itself, so no permission dialog appears. When the turn ends, the mod runs `/clear` and sends the fresh session one line: resume from the handover at that path. No Haiku brief is written, and the mod never rewrites the handover file, so a handover committed in your project stays exactly as the agent wrote it.
+
+Tell the agent when to use it, in your `CLAUDE.md` or memory, for example: *"When a new session makes sense, write and commit the handover, then call the handoff tool with its path."*
+
+This is the only trigger by default. Auto-compact works as it does without the mod, except in the moment between the agent's call and the `/clear`, when compacting would be wasted work. To have the mod also hand off at the token threshold, turn on **Hand off at the token threshold** (`thresholdHandoff`) in `/config`.
+
+If the `/clear` does not happen (refused, or answered by another mod), the session carries on, its tools run again, and the attempt does not count toward the loop guard.
 
 Loop guards stop a fresh session that starts large from handing off again right away. They also cap how many handoffs run in a row before you type something.
 
@@ -50,6 +64,7 @@ Every setting is a row in `/config` under auto-handoff. They're stored in `~/.cl
 
 | Setting | Default | What it does |
 |---|---|---|
+| `thresholdHandoff` | `false` | On: also hand off when the context passes `threshold`, in place of auto-compact. Off: only the agent's `handoff` tool hands off, and auto-compact runs as usual |
 | `threshold` | `160000` | Context tokens that trigger a handoff. Sized for a 200k window: it leaves room for the brief and the turn in flight. A seeded session hands off no sooner than 40k past its own starting size, whatever this says; set it lower than that and the panel tells you where the line actually is |
 | `maxConsecutiveHandoffs` | `2` | Handoffs allowed before you type a prompt; past this, the mod pauses until you do |
 | `briefTemplate` | `~/.claude/auto-handoff/brief.md` | Your copy of the sections Haiku writes |
@@ -106,6 +121,7 @@ The mod hot-reloads when you save while it's loaded with `--plugin-dir`.
 
 ## Changelog
 
+- **0.9.0** The agent can hand off on its own judgment. It writes a handover and calls the `handoff` tool, and the mod clears the session and seeds the fresh one with that file. The loop guard and the kill switches cover these handoffs too. **The token-threshold handoff is now off by default**, and auto-compact runs as usual. To keep the old behaviour, turn on `thresholdHandoff` in `/config`.
 - **0.8.6** On a machine without `sh` (Windows), the brief page is still written, and the link opens it as a local file instead of a server that never started. The viewer no longer shells out to `mkdir`.
 - **0.8.5** Windows support, from [@davidboomcycle](https://github.com/davidboomcycle) (#3). The mod falls back to `USERPROFILE` when `HOME` is unset, so briefs no longer land in `<project>/undefined/`. Where there is no `sh`, the log is written through `$.fs`. The tests pass on Windows. The viewer server still needs a POSIX shell.
 - **0.8.4** Any token figure in Haiku's brief that isn't in Handoff Numbers is marked `[unverified: not in Handoff Numbers]` and logged. The figure is marked, not removed.

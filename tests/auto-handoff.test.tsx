@@ -1,9 +1,16 @@
-import { describe, expect, mock, test } from 'claude-code/testing'
-import type { TestBody } from 'claude-code/testing'
+import { describe, expect, mock, test as baseTest } from 'claude-code/testing'
+import type { TestBody, TestOptions } from 'claude-code/testing'
 import type { On, SessionMessage } from 'claude-code'
 import { briefPrompt, extractFacts, factsBlock, hasUnansweredLastRequest, isValidBrief, markUnverifiedFigures } from '../hooks/brief.ts'
 import { renderTemplate } from '../hooks/templates.ts'
 import { parseBrief } from '../hooks/viewer.ts'
+
+// The threshold handoff is off by default; these tests are about it, so each turns it on unless
+// it says otherwise. baseTest runs a test on the manifest's own defaults.
+function test(name: string, ...rest: [TestBody] | [TestOptions, TestBody]) {
+  const [given, body] = rest.length === 1 ? [{}, rest[0]] : rest
+  return baseTest(name, { ...given, options: { thresholdHandoff: true, ...given.options } }, body)
+}
 
 type Calls = { compacts: number; steps: number; cleared: number; seeded: string[]; written: Record<string, string>; completes: number; tokens: number; prompts: string[]; toasts: string[]; ran: number }
 
@@ -56,7 +63,7 @@ const posix = (p: string) => p.replace(/^[A-Za-z]:/, '').replace(/\\/g, '/')
 const files = (written: Record<string, string>) => Object.keys(written).filter(p => !p.endsWith('/auto-handoff.log'))
 
 // The engine beneath the plugin: everything the mod calls, answered from memory.
-function engine(on: On, opts: { tokens: number; files?: Record<string, string>; env?: Record<string, string>; brief?: string | null; messages?: SessionMessage[]; toolChars?: number; streamToolChars?: number; store?: Record<string, unknown>; stepUsage?: boolean; surfaces?: ('terminal' | 'desktop' | 'mobile' | 'vscode')[]; noSh?: boolean }): Calls {
+function engine(on: On, opts: { tokens: number; files?: Record<string, string>; env?: Record<string, string>; brief?: string | null; messages?: SessionMessage[]; toolChars?: number; streamToolChars?: number; store?: Record<string, unknown>; stepUsage?: boolean; surfaces?: ('terminal' | 'desktop' | 'mobile' | 'vscode')[]; noSh?: boolean; clear?: 'reject' | 'unrun'; failSet?: string }): Calls {
   const calls: Calls = { compacts: 0, steps: 0, cleared: 0, seeded: [], written: {}, completes: 0, tokens: opts.tokens, prompts: [], toasts: [], ran: 0 }
   let sessionId = 'old-session'
   let clears = 0
@@ -67,7 +74,17 @@ function engine(on: On, opts: { tokens: number; files?: Record<string, string>; 
     const { Box } = $.ui.resolve(e)
     return <Box />
   })
-  mock.store(on, opts.store) // the test's $ has no store noun: what the mod finds in its store is seeded here
+  if (opts.failSet === undefined) mock.store(on, opts.store) // the test's $ has no store noun: what the mod finds in its store is seeded here
+  else {
+    // A store whose write of one value fails, as a full disk would.
+    const kept = new Map(Object.entries(opts.store ?? {}))
+    on('store.get', async (_$, e) => ({ value: kept.get(e.key) }))
+    on('store.set', async (_$, e) => {
+      if (e.value === opts.failSet) throw new Error('store down')
+      kept.set(e.key, e.value)
+      return { value: undefined }
+    })
+  }
   on('turn.complete', async () => ({ text: 'ok' }))
   on('session.usage', async () => ({ value: { startedAt: 0, context: { tokens: calls.tokens, window: 200_000 }, rateLimits: [] } }))
   on('session.id', async () => ({ value: sessionId }))
@@ -116,6 +133,9 @@ function engine(on: On, opts: { tokens: number; files?: Record<string, string>; 
     return { value: undefined }
   })
   on('command.run', async () => {
+    // reject: the engine refuses the command. unrun: a hook answers /clear without running it.
+    if (opts.clear === 'reject') throw new Error('refused')
+    if (opts.clear === 'unrun') return { text: 'answered by a hook' }
     calls.cleared++
     sessionId = `new-session-${++clears}`
     return {}
@@ -917,5 +937,187 @@ describe('markUnverifiedFigures', () => {
 
   test('with no numbers block, any figure is marked', () => {
     expect(markUnverifiedFigures('at 120k', { filesModified: [], commits: [], issues: [] }).flagged).toEqual(['120k'])
+  })
+})
+
+// The agent's handoff tool: the agent decides, writes its own handover, and the mod clears and seeds.
+const HANDOFF = 'mcp__auto-handoff__handoff'
+const HANDOVER = { '/home/test/proj/docs/handover.md': '# Handover\n\nNext: wire the parser into the CLI.\n' }
+const callHandoff = ($: Parameters<TestBody>[0], input: Record<string, unknown>, agentId?: string) =>
+  $.tool.call({ tool: HANDOFF, ...input, ...(agentId ? { agentId } : {}) } as never) as Promise<{ deny?: string; result?: unknown }>
+
+describe('agent handoff', () => {
+  test('a relative handover path: queued, /clear after the turn, seeded from that file, file untouched', async ($, on) => {
+    const calls = engine(on, { tokens: 90_000, files: HANDOVER })
+    const r = await callHandoff($, { brief_path: 'docs/handover.md', reason: 'unit merged' })
+    expect(r.deny).toBeUndefined()
+    expect(String(r.result)).toContain('Handoff queued')
+    expect(calls.completes).toBe(0) // no Haiku brief: the agent's handover is the brief
+    await clock.advance(1)
+    await settle(() => calls.cleared > 0)
+    expect(calls.cleared).toBe(1)
+
+    await $.classic.SessionStart({ source: 'clear' })
+    await settle(() => calls.seeded.length > 0)
+    expect(calls.seeded[0]).toContain('handed off on purpose: unit merged')
+    expect(calls.seeded[0]).toContain('Resume from the handover at /home/test/proj/docs/handover.md ')
+    expect(calls.seeded[0]?.split('\n').length).toBe(1)
+    expect(files(calls.written).some(p => p.includes('handover'))).toBe(false)
+    expect(calls.written['/home/test/.claude/state/auto-handoff/auto-handoff.log']).toContain('agent handoff session=old-session')
+  })
+
+  test('other tool calls are refused while the handoff is pending', async ($, on) => {
+    const calls = engine(on, { tokens: 90_000, files: HANDOVER })
+    await callHandoff($, { brief_path: '/home/test/proj/docs/handover.md' })
+    const refused = await $.tool.call({ tool: 'Read', file_path: '/a.txt' }) as { deny?: string }
+    expect(refused.deny).toContain('handing off')
+    expect(calls.ran).toBe(0)
+  })
+
+  test('a missing or empty handover is refused and nothing is cleared', async ($, on) => {
+    const calls = engine(on, { tokens: 90_000, files: { '/home/test/proj/empty.md': '  ' } })
+    expect((await callHandoff($, { brief_path: 'nope.md' })).deny).toContain('No handover at /home/test/proj/nope.md')
+    expect((await callHandoff($, { brief_path: 'empty.md' })).deny).toContain('No handover')
+    expect((await callHandoff($, {})).deny).toContain('brief_path is required')
+    await clock.advance(1)
+    await settle(() => false)
+    expect(calls.cleared).toBe(0)
+    // Nothing pending: the agent's next tool call runs.
+    await $.tool.call({ tool: 'Read', file_path: '/a.txt' })
+    expect(calls.ran).toBe(1)
+  })
+
+  test('the loop guard caps agent handoffs with no message from the person', { options: { maxConsecutiveHandoffs: 1 } }, async ($, on) => {
+    const calls = engine(on, { tokens: 90_000, files: HANDOVER })
+    await callHandoff($, { brief_path: '/home/test/proj/docs/handover.md' })
+    await clock.advance(1)
+    await settle(() => calls.cleared > 0)
+    await $.classic.SessionStart({ source: 'clear' })
+    await settle(() => calls.seeded.length > 0)
+    const again = await callHandoff($, { brief_path: '/home/test/proj/docs/handover.md' })
+    expect(again.deny).toContain('paused')
+    expect(calls.cleared).toBe(1)
+  })
+
+  test('refused under the kill switch and from a subagent', async ($, on) => {
+    engine(on, { tokens: 90_000, files: HANDOVER, env: { AUTO_HANDOFF_DISABLE: 'x' } })
+    expect((await callHandoff($, { brief_path: '/home/test/proj/docs/handover.md' })).deny).toContain('AUTO_HANDOFF_DISABLE')
+  })
+
+  test('a subagent cannot hand off the session', async ($, on) => {
+    const calls = engine(on, { tokens: 90_000, files: HANDOVER })
+    expect((await callHandoff($, { brief_path: '/home/test/proj/docs/handover.md' }, 'agent-1')).deny).toContain('Only the main session')
+    await clock.advance(1)
+    expect(calls.cleared).toBe(0)
+  })
+
+  // Every way the /clear can fail to happen releases the session: its tools run again, and the
+  // attempt is not charged to the loop guard (a limit of one would otherwise refuse the retry).
+  for (const [name, clear] of [['rejected', 'reject'], ['answered by a hook without running', 'unrun']] as const) {
+    test(`a /clear that is ${name} releases the session and refunds the loop guard`, { options: { maxConsecutiveHandoffs: 1 } }, async ($, on) => {
+      const calls = engine(on, { tokens: 90_000, files: HANDOVER, clear })
+      expect((await callHandoff($, { brief_path: '/home/test/proj/docs/handover.md' })).deny).toBeUndefined()
+      await clock.advance(1)
+      await settle(() => calls.written['/home/test/.claude/state/auto-handoff/auto-handoff.log']?.includes('released') ?? false)
+      await $.tool.call({ tool: 'Read', file_path: '/a.txt' })
+      expect(calls.ran).toBe(1)
+      expect((await callHandoff($, { brief_path: '/home/test/proj/docs/handover.md' })).deny).toBeUndefined()
+    })
+  }
+
+  test('a timer that never fires is released when the turn ends, and a late one clears nothing', async ($, on) => {
+    const calls = engine(on, { tokens: 90_000, files: HANDOVER })
+    await callHandoff($, { brief_path: '/home/test/proj/docs/handover.md' })
+    await $.turn.complete(TURN) // the clock never advanced: the engine refused the timer
+    await $.tool.call({ tool: 'Read', file_path: '/a.txt' })
+    expect(calls.ran).toBe(1)
+    await clock.advance(1)
+    await settle(() => false)
+    expect(calls.cleared).toBe(0)
+  })
+
+  test('a queued /clear is not released when the turn ends', async ($, on) => {
+    const calls = engine(on, { tokens: 90_000, files: HANDOVER })
+    await callHandoff($, { brief_path: '/home/test/proj/docs/handover.md' })
+    await clock.advance(1)
+    await settle(() => calls.cleared > 0)
+    await $.turn.complete(TURN)
+    await $.classic.SessionStart({ source: 'clear' })
+    await settle(() => calls.seeded.length > 0)
+    expect(calls.seeded[0]).toContain('handed off on purpose')
+  })
+
+  test('a threshold handoff that fails to start does not block the agent tool', async ($, on) => {
+    const calls = engine(on, { tokens: 170_000, files: HANDOVER, failSet: 'briefing' })
+    await $.turn.complete(TURN)
+    await settle(() => calls.written['/home/test/.claude/state/auto-handoff/auto-handoff.log']?.includes('store down') ?? false)
+    expect(calls.completes).toBe(0)
+    expect((await callHandoff($, { brief_path: '/home/test/proj/docs/handover.md' })).deny).toBeUndefined()
+  })
+
+  test('two overlapping handoff calls queue one /clear', async ($, on) => {
+    const calls = engine(on, { tokens: 90_000, files: HANDOVER })
+    const rs = await Promise.all([1, 2].map(() => callHandoff($, { brief_path: '/home/test/proj/docs/handover.md' })))
+    expect(rs.filter(r => r.deny === undefined).length).toBe(1)
+    await clock.advance(1)
+    await settle(() => calls.cleared > 0)
+    await settle(() => false)
+    expect(calls.cleared).toBe(1)
+  })
+
+  test('an agent call overlapping a threshold handoff: one of them, one /clear', async ($, on) => {
+    const calls = engine(on, { tokens: 170_000, files: HANDOVER })
+    const [r] = await Promise.all([callHandoff($, { brief_path: '/home/test/proj/docs/handover.md' }), $.turn.complete(TURN)])
+    await clock.advance(1)
+    await settle(() => calls.cleared > 0)
+    await settle(() => false)
+    expect(calls.cleared).toBe(1)
+    // Whichever won, the other did not also run: no Haiku brief beside an accepted agent call.
+    expect(calls.completes).toBe(r.deny === undefined ? 0 : 1)
+  })
+})
+
+describe('thresholdHandoff off', () => {
+  const OFF = { options: { thresholdHandoff: false } }
+  baseTest('it is off by default: past the threshold, no handoff and auto-compact runs', async ($, on) => {
+    const calls = engine(on, { tokens: 174_000 })
+    await $.turn.complete(TURN)
+    await settle(() => false)
+    await $.session.compact({ trigger: 'auto', messages: BASIC })
+    expect(calls.completes).toBe(0)
+    expect(calls.cleared).toBe(0)
+    expect(calls.compacts).toBe(1)
+  })
+
+  test('past the threshold a turn ends with no handoff', OFF, async ($, on) => {
+    const calls = engine(on, { tokens: 170_000 })
+    await $.turn.complete(TURN)
+    await settle(() => false)
+    expect(calls.completes).toBe(0)
+    expect(calls.cleared).toBe(0)
+  })
+
+  test('auto-compact runs as without the mod', OFF, async ($, on) => {
+    const calls = engine(on, { tokens: 174_000 })
+    await $.session.compact({ trigger: 'auto', messages: BASIC })
+    expect(calls.compacts).toBe(1)
+    expect(calls.cleared).toBe(0)
+  })
+
+  test('tool calls and requests past the threshold go through', OFF, async ($, on) => {
+    const calls = engine(on, { tokens: 170_000, toolChars: 200_000 })
+    await $.tool.call({ tool: 'Read', file_path: '/big.txt' })
+    await $.tool.call({ tool: 'Read', file_path: '/big.txt' })
+    expect(calls.ran).toBe(2)
+    await step($, 2)
+    expect(calls.steps).toBe(1)
+  })
+
+  test('the agent can still hand off', OFF, async ($, on) => {
+    const calls = engine(on, { tokens: 170_000, files: HANDOVER })
+    expect((await callHandoff($, { brief_path: '/home/test/proj/docs/handover.md' })).deny).toBeUndefined()
+    await clock.advance(1)
+    await settle(() => calls.cleared > 0)
+    expect(calls.cleared).toBe(1)
   })
 })

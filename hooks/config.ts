@@ -18,8 +18,10 @@ export const BRIEF_DIR = '.claude/state/auto-handoff'
 // that never count as edits.
 // viewer: where the mod serves the brief pages, "host:port"; "tailscale" as the host means this
 // machine's Tailscale IP, or 127.0.0.1 without Tailscale. Blank: no server, and the link is the local file.
-export type Config = { threshold: number; maxUnattended: number; briefTemplate: string; instructionsTemplate: string; ignoreFiles?: RegExp; viewer: string }
-export const DEFAULTS: Config = { threshold: 160_000, maxUnattended: 2, briefTemplate: '~/.claude/auto-handoff/brief.md', instructionsTemplate: '~/.claude/auto-handoff/instructions.md', viewer: 'tailscale:3846' }
+// thresholdHandoff: false leaves handoffs to the agent's handoff tool alone; the threshold checks
+// and the auto-compact takeover all pass, so the engine compacts as it would without the mod.
+export type Config = { thresholdHandoff: boolean; threshold: number; maxUnattended: number; briefTemplate: string; instructionsTemplate: string; ignoreFiles?: RegExp; viewer: string }
+export const DEFAULTS: Config = { thresholdHandoff: false, threshold: 160_000, maxUnattended: 2, briefTemplate: '~/.claude/auto-handoff/brief.md', instructionsTemplate: '~/.claude/auto-handoff/instructions.md', viewer: 'tailscale:3846' }
 export const MIN_HEADROOM = 40_000
 // Each template's default, a file in the mod's templates/ folder.
 export const TEMPLATES = [['briefTemplate', 'brief.md'], ['instructionsTemplate', 'instructions.md']] as const
@@ -43,6 +45,7 @@ function pattern(v: unknown): RegExp | undefined {
 /** The /config values, each checked, with the manifest's defaults for anything missing or bad. */
 export function parseConfig(options: Record<string, unknown>): Config {
   return {
+  thresholdHandoff: options.thresholdHandoff === true,
   threshold: num(options.threshold, DEFAULTS.threshold),
   maxUnattended: num(options.maxConsecutiveHandoffs, DEFAULTS.maxUnattended),
   briefTemplate: str(options.briefTemplate, DEFAULTS.briefTemplate),
