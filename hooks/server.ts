@@ -2,6 +2,23 @@
 // serves only <name>.html files from <dir>, and /<first 8 characters of a session id> as that
 // session's page, so the link fits one line on a phone. register.tsx starts it (the loader keeps $ in that file).
 
+// Runs in a short-lived Node process. Unlike a shell background command, the same spawn options
+// work on Windows; process.execPath keeps the detached viewer on the same Node binary.
+export const LAUNCHER_JS = `
+const fs = require('fs'), path = require('path'), { spawn } = require('child_process')
+const [dir, host, port, log, server] = process.argv.slice(1)
+fs.mkdirSync(dir, { recursive: true })
+fs.mkdirSync(path.dirname(log), { recursive: true })
+const logFd = fs.openSync(log, 'a')
+const child = spawn(process.execPath, ['-e', server, dir, host, port], {
+  detached: true,
+  stdio: ['ignore', logFd, logFd],
+  windowsHide: true,
+})
+child.on('error', (err) => { console.error(err); process.exitCode = 1 })
+child.unref()
+`
+
 export const SERVER_JS = `
 const http = require('http'), fs = require('fs'), path = require('path')
 const [dir, host, port] = process.argv.slice(1)

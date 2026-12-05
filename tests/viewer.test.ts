@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 import { chainOf, parseBrief, renderPage, sections, viewerLink, withHeader } from '../hooks/viewer.ts'
-import { SERVER_JS } from '../hooks/server.ts'
+import { LAUNCHER_JS, SERVER_JS } from '../hooks/server.ts'
 
 describe('viewer', () => {
   test('parseBrief extracts header and body', () => {
@@ -99,6 +99,17 @@ Also don't read`
     expect(chainOf(entries, 'd').map(x => x.id)).toEqual(['a', 'b', 'c', 'd'])
     expect(chainOf(entries, 'a').map(x => x.id)).toEqual(['a', 'b', 'c', 'd'])
     expect(chainOf(entries, 'x').map(x => x.id)).toEqual(['x'])
+  })
+
+  test('the Node launcher creates the log folder and detaches a hidden child', () => {
+    expect(LAUNCHER_JS).toContain('fs.mkdirSync(dir, { recursive: true })')
+    expect(LAUNCHER_JS).toContain('fs.mkdirSync(path.dirname(log), { recursive: true })')
+    expect(LAUNCHER_JS).toContain("spawn(process.execPath, ['-e', server, dir, host, port]")
+    expect(LAUNCHER_JS).toContain('detached: true')
+    expect(LAUNCHER_JS).toContain("stdio: ['ignore', logFd, logFd]")
+    expect(LAUNCHER_JS).toContain('windowsHide: true')
+    expect(LAUNCHER_JS).toContain('child.unref()')
+    expect(LAUNCHER_JS).not.toContain('sh -c')
   })
 
   // A second session finds the port taken. Its child used to die with an unhandled EADDRINUSE

@@ -2,7 +2,7 @@ import type { EngineInterface, Register, Timer } from 'claude-code'
 import { assembleBrief, briefPrompt, extractFacts, isValidBrief, markUnverifiedFigures } from './brief.ts'
 import { chainOf, parseBrief, renderPage, viewerLink, withHeader } from './viewer.ts'
 import type { Entry } from './viewer.ts'
-import { SERVER_JS, parseAddress } from './server.ts'
+import { LAUNCHER_JS, SERVER_JS, parseAddress } from './server.ts'
 import { isSpinning, panelTree } from './panel.tsx'
 import type { Line, Panel } from './panel.tsx'
 import { BRIEF_DIR, DEFAULTS, LAST_RESORT_INSTRUCTIONS, MIN_HEADROOM, SEED_PREFIX, TEMPLATES, expand, k, linkify, parseConfig, short } from './config.ts'
@@ -134,17 +134,16 @@ async function serveAddress($: EngineInterface): Promise<{ host: string; port: s
 }
 
 let lastServeTry = 0
-// Starts the server detached (setsid, else nohup), so the pages stay served after this session
-// exits: a brief's link is opened later, often from a phone, long after the handoff. When a
-// server already holds the port, the new child exits at once, so a launch is safe to repeat.
-// Its output goes to the mod's log. Answers whether the launch ran: it needs `sh`, which Windows
-// lacks, and then the link falls back to the local file. On Windows it does not try (see isWindows).
+// Starts the server detached, so the pages stay served after this session exits: a brief's link
+// is opened later, often from a phone, long after the handoff. When a server already holds the
+// port, the new child exits at once, so a launch is safe to repeat. Its output appends to the
+// mod's log. The short-lived launcher uses Node directly rather than `sh`, including on Windows.
+// Answers whether the launch process succeeded; otherwise the link falls back to the local file.
 async function launchServer($: EngineInterface, pagesDir: string, addr: { host: string; port: string }): Promise<boolean> {
-  if (await isWindows($)) return false
   try {
     const home = await homeDir($)
-    const { exitCode } = await $.process.run(['sh', '-c', 'mkdir -p "$1"; if command -v setsid >/dev/null 2>&1; then d=setsid; else d=nohup; fi; $d node -e "$2" "$1" "$3" "$4" >>"$5" 2>&1 </dev/null &',
-      'sh', pagesDir, SERVER_JS, addr.host, addr.port, `${home}/${BRIEF_DIR}/auto-handoff.log`])
+    const { exitCode } = await $.process.run(['node', '-e', LAUNCHER_JS,
+      pagesDir, addr.host, addr.port, `${home}/${BRIEF_DIR}/auto-handoff.log`, SERVER_JS])
     if (exitCode === 0) return true
     await log($, `viewer server failed exit=${exitCode}`)
   } catch (err) {
