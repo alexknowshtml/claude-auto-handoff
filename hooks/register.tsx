@@ -59,13 +59,25 @@ async function homeDir($: EngineInterface): Promise<string | undefined> {
   return (await $.env.get('HOME')) || (await $.env.get('USERPROFILE'))
 }
 
+// On Windows the `sh -c` calls must not run at all. Where `sh` is missing they fail, but on some
+// machines the command text reaches cmd instead, whose `mkdir` makes a folder of every word:
+// `$1`, `if`, `then`, `nohup` and a file named `$5`, left in the session's working folder (#4).
+// Asked once: the platform does not change within a process.
+let windows: boolean | undefined
+async function isWindows($: EngineInterface): Promise<boolean> {
+  if (windows === undefined) {
+    try { windows = (await $.session.info()).platform === 'windows' } catch { return false }
+  }
+  return windows
+}
+
 async function log($: EngineInterface, line: string) {
   try {
     const path = `${await homeDir($)}/${BRIEF_DIR}/auto-handoff.log`
     const stamped = `${new Date().toISOString()} ${line}`
     // Where there is a `sh`, append: an append is atomic, so concurrent sessions and the viewer
     // server (which appends its own output here) never drop each other's lines.
-    try {
+    if (!await isWindows($)) try {
       const { exitCode } = await $.process.run(['sh', '-c', 'mkdir -p "$(dirname "$2")" && printf "%s\\n" "$1" >> "$2"', 'sh', stamped, path])
       if (exitCode === 0) return
     } catch {}
@@ -126,8 +138,9 @@ let lastServeTry = 0
 // exits: a brief's link is opened later, often from a phone, long after the handoff. When a
 // server already holds the port, the new child exits at once, so a launch is safe to repeat.
 // Its output goes to the mod's log. Answers whether the launch ran: it needs `sh`, which Windows
-// lacks, and then the link falls back to the local file.
+// lacks, and then the link falls back to the local file. On Windows it does not try (see isWindows).
 async function launchServer($: EngineInterface, pagesDir: string, addr: { host: string; port: string }): Promise<boolean> {
+  if (await isWindows($)) return false
   try {
     const home = await homeDir($)
     const { exitCode } = await $.process.run(['sh', '-c', 'mkdir -p "$1"; if command -v setsid >/dev/null 2>&1; then d=setsid; else d=nohup; fi; $d node -e "$2" "$1" "$3" "$4" >>"$5" 2>&1 </dev/null &',

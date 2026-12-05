@@ -5,7 +5,7 @@ import { briefPrompt, extractFacts, factsBlock, hasUnansweredLastRequest, isVali
 import { renderTemplate } from '../hooks/templates.ts'
 import { parseBrief } from '../hooks/viewer.ts'
 
-type Calls = { compacts: number; steps: number; cleared: number; seeded: string[]; written: Record<string, string>; completes: number; tokens: number; prompts: string[]; toasts: string[]; ran: number }
+type Calls = { compacts: number; steps: number; cleared: number; seeded: string[]; written: Record<string, string>; completes: number; tokens: number; prompts: string[]; toasts: string[]; ran: number; sh: number }
 
 // The test runs sandboxed, with no file access, so these stand in for the files in templates/:
 // the same headings and switches, shorter prose.
@@ -56,13 +56,14 @@ const posix = (p: string) => p.replace(/^[A-Za-z]:/, '').replace(/\\/g, '/')
 const files = (written: Record<string, string>) => Object.keys(written).filter(p => !p.endsWith('/auto-handoff.log'))
 
 // The engine beneath the plugin: everything the mod calls, answered from memory.
-function engine(on: On, opts: { tokens: number; files?: Record<string, string>; env?: Record<string, string>; brief?: string | null; messages?: SessionMessage[]; toolChars?: number; streamToolChars?: number; store?: Record<string, unknown>; stepUsage?: boolean; surfaces?: ('terminal' | 'desktop' | 'mobile' | 'vscode')[]; noSh?: boolean }): Calls {
-  const calls: Calls = { compacts: 0, steps: 0, cleared: 0, seeded: [], written: {}, completes: 0, tokens: opts.tokens, prompts: [], toasts: [], ran: 0 }
+function engine(on: On, opts: { tokens: number; files?: Record<string, string>; env?: Record<string, string>; brief?: string | null; messages?: SessionMessage[]; toolChars?: number; streamToolChars?: number; store?: Record<string, unknown>; stepUsage?: boolean; surfaces?: ('terminal' | 'desktop' | 'mobile' | 'vscode')[]; noSh?: boolean; platform?: 'macos' | 'windows' | 'linux' }): Calls {
+  const calls: Calls = { compacts: 0, steps: 0, cleared: 0, seeded: [], written: {}, completes: 0, tokens: opts.tokens, prompts: [], toasts: [], ran: 0, sh: 0 }
   let sessionId = 'old-session'
   let clears = 0
   mock.env(on, { HOME: '/home/test', ...(opts.env ?? {}) })
   clock = mock.clock(on) // the panel's spinner and collapse timers
   on('session.surfaces', async () => ({ value: opts.surfaces ?? ['terminal'] }))
+  on('session.info', async () => ({ value: { platform: opts.platform ?? 'linux' } }))
   on('ui.render', { component: 'AbovePrompt' }, async ($, e) => { // the engine draws nothing in the band
     const { Box } = $.ui.resolve(e)
     return <Box />
@@ -104,6 +105,7 @@ function engine(on: On, opts: { tokens: number; files?: Record<string, string>; 
   })
   on('process.run', async (_$, e) => {
     // No `sh`, as on Windows: every sh call refused. The log's `sh` append is kept in the file store.
+    if (e.argv[0] === 'sh') calls.sh++
     if (opts.noSh && e.argv[0] === 'sh') throw new Error('ENOENT sh')
     if (e.argv[0] === 'sh' && e.argv[2]?.includes('>> "$2"')) {
       const path = posix(e.argv[5] ?? '')
@@ -270,6 +272,29 @@ describe('auto-handoff', () => {
     await settle(() => calls.seeded.length > 0)
     expect(calls.seeded[0]).toContain('file:///home/test/.claude/state/auto-handoff/pages/old-session.html')
     expect(calls.seeded[0]).not.toContain('http://')
+  })
+
+  test('on Windows nothing runs through sh, and the link is the local file', async ($, on) => {
+    // On some Windows machines an `sh -c` call reaches cmd, whose mkdir litters the project (#4).
+    const calls = engine(on, { tokens: 165_000, platform: 'windows' })
+    await $.turn.complete(TURN)
+    await settle(() => calls.cleared > 0)
+    await $.classic.SessionStart({ source: 'clear' })
+    await settle(() => calls.seeded.length > 0)
+    expect(calls.sh).toBe(0)
+    expect(calls.seeded[0]).toContain('file:///home/test/.claude/state/auto-handoff/pages/old-session.html')
+    expect(calls.seeded[0]).not.toContain('http://')
+    expect(calls.written['/home/test/.claude/state/auto-handoff/auto-handoff.log']).toContain('threshold session=old-session tokens=165000')
+  })
+
+  test('on Mac and Linux the server still launches through sh', async ($, on) => {
+    const calls = engine(on, { tokens: 165_000, platform: 'macos' })
+    await $.turn.complete(TURN)
+    await settle(() => calls.cleared > 0)
+    await $.classic.SessionStart({ source: 'clear' })
+    await settle(() => calls.seeded.length > 0)
+    expect(calls.sh).toBeGreaterThan(0)
+    expect(calls.seeded[0]).toContain('http://')
   })
 
   test('a blank viewer setting means no server, and the link is the local file', { options: { viewer: '' } }, async ($, on) => {
