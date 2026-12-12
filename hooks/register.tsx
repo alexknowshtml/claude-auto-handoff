@@ -2,7 +2,7 @@ import type { EngineInterface, Register, Timer } from 'claude-code'
 import { assembleBrief, briefPrompt, extractFacts, isValidBrief, markUnverifiedFigures } from './brief.ts'
 import { chainOf, parseBrief, renderPage, viewerLink, withHeader } from './viewer.ts'
 import type { Entry } from './viewer.ts'
-import { SERVER_JS, parseAddress } from './server.ts'
+import { LAUNCH_JS, SERVER_JS, parseAddress } from './server.ts'
 import { isSpinning, panelTree } from './panel.tsx'
 import type { Line, Panel } from './panel.tsx'
 import { BRIEF_DIR, DEFAULTS, LAST_RESORT_INSTRUCTIONS, MIN_HEADROOM, SEED_PREFIX, TEMPLATES, expand, k, linkify, parseConfig, short } from './config.ts'
@@ -59,7 +59,7 @@ async function homeDir($: EngineInterface): Promise<string | undefined> {
   return (await $.env.get('HOME')) || (await $.env.get('USERPROFILE'))
 }
 
-// On Windows the `sh -c` calls must not run at all. Where `sh` is missing they fail, but on some
+// On Windows the log's `sh -c` append must not run at all. Where `sh` is missing they fail, but on some
 // machines the command text reaches cmd instead, whose `mkdir` makes a folder of every word:
 // `$1`, `if`, `then`, `nohup` and a file named `$5`, left in the session's working folder (#4).
 // Asked once: the platform does not change within a process.
@@ -134,19 +134,25 @@ async function serveAddress($: EngineInterface): Promise<{ host: string; port: s
 }
 
 let lastServeTry = 0
-// Starts the server detached (setsid, else nohup), so the pages stay served after this session
+// Writes `text` to `path` unless it is already there, so a running server's file is left alone.
+async function writeIfChanged($: EngineInterface, path: string, text: string) {
+  if (await $.fs.read(path).catch(() => undefined) !== text) await $.fs.write(path, text)
+}
+
+// Starts the server detached through LAUNCH_JS, so the pages stay served after this session
 // exits: a brief's link is opened later, often from a phone, long after the handoff. When a
 // server already holds the port, the new child exits at once, so a launch is safe to repeat.
-// Its output goes to the mod's log. Answers whether the launch ran: it needs `sh`, which Windows
-// lacks, and then the link falls back to the local file. On Windows it does not try (see isWindows).
+// Its output goes to the mod's log. Both scripts run from files: a script passed as an argument
+// could meet cmd on Windows, where `node` can be a .cmd shim. Answers whether the launch ran;
+// when `node` is missing it did not, and the link falls back to the local file.
 async function launchServer($: EngineInterface, pagesDir: string, addr: { host: string; port: string }): Promise<boolean> {
-  if (await isWindows($)) return false
   try {
-    const home = await homeDir($)
-    const { exitCode } = await $.process.run(['sh', '-c', 'mkdir -p "$1"; if command -v setsid >/dev/null 2>&1; then d=setsid; else d=nohup; fi; $d node -e "$2" "$1" "$3" "$4" >>"$5" 2>&1 </dev/null &',
-      'sh', pagesDir, SERVER_JS, addr.host, addr.port, `${home}/${BRIEF_DIR}/auto-handoff.log`])
+    const dir = `${await homeDir($)}/${BRIEF_DIR}`
+    await writeIfChanged($, `${dir}/server.js`, SERVER_JS)
+    await writeIfChanged($, `${dir}/launch.js`, LAUNCH_JS)
+    const { exitCode, stderr } = await $.process.run(['node', `${dir}/launch.js`, `${dir}/server.js`, pagesDir, addr.host, addr.port, `${dir}/auto-handoff.log`])
     if (exitCode === 0) return true
-    await log($, `viewer server failed exit=${exitCode}`)
+    await log($, `viewer server failed exit=${exitCode} ${stderr.trim().slice(0, 300)}`)
   } catch (err) {
     await log($, `viewer server failed ${String(err)}`)
   }
